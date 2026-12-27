@@ -66,6 +66,10 @@
   @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
   #list li span:first-child { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   #list .put { border:0; background:transparent; color:#556; padding:0 8px; font-size:1.1rem; }
+  nav div[draggable] { cursor:grab; }
+  nav div.dragging { opacity:.4; }
+  #marker { position:fixed; width:4px; margin-left:-2px; border-radius:2px; background:#ffd76a; pointer-events:none; }
+  #marker[hidden] { display:none; }
 </style>
 </head>
 <body>
@@ -90,6 +94,7 @@
     <ul id="list" hidden></ul>
   </div>
   <nav id="links"></nav>
+  <div id="marker" hidden></div>
   <dialog id="dlg">
     <p id="dlgTitle"></p>
     <input id="dlgInput">
@@ -260,12 +265,49 @@
     b.onclick = onclick; return b;
   }
   const links = load('links', [['YouTube','https://youtube.com'], ['Gmail','https://mail.google.com'], ['지도','https://maps.google.com'], ['네이버','https://naver.com']]);
+  let dragged = null, dropAt = null;
+  function makeDraggable(box, link) {
+    box.draggable = true;
+    box.ondragstart = e => { dragged = link; e.dataTransfer.setData('text/plain', link[1]); e.dataTransfer.effectAllowed = 'move'; box.classList.add('dragging'); };
+    box.ondragend = () => { box.classList.remove('dragging'); dragged = dropAt = null; $('marker').hidden = true; };
+  }
+  // 마우스 위치에서 끼워 넣을 순번과 세로선 위치 계산
+  function findSlot(x, y) {
+    const area = $('links').getBoundingClientRect();
+    if (x < area.left - 100 || x > area.right + 100 || y < area.top - 40 || y > area.bottom + 20) return null;
+    const rects = [...$('links').children].filter(n => Array.isArray(n.key)).map(n => n.getBoundingClientRect());
+    const gap = r => Math.max(r.top - y, y - r.bottom, 0);
+    const near = Math.min(...rects.map(gap));
+    const top = rects.find(r => gap(r) === near).top;
+    const row = rects.map((r, i) => [r, i]).filter(([r]) => Math.abs(r.top - top) < 5);
+    const next = row.find(([r]) => x < r.left + r.width / 2);
+    const [r, i] = next || row[row.length - 1];
+    return { index: next ? i : i + 1, left: next ? r.left - 6 : r.right + 6, top: r.top, height: r.height };
+  }
+  document.addEventListener('dragover', e => {
+    if (!dragged) return;
+    dropAt = findSlot(e.clientX, e.clientY);
+    $('marker').hidden = !dropAt;
+    if (!dropAt) return;
+    e.preventDefault();
+    Object.assign($('marker').style, { left: dropAt.left + 'px', top: dropAt.top + 'px', height: dropAt.height + 'px' });
+  });
+  document.addEventListener('drop', e => {
+    if (!dragged || !dropAt) return;
+    e.preventDefault();
+    const from = links.indexOf(dragged);
+    const to = dropAt.index > from ? dropAt.index - 1 : dropAt.index;
+    links.splice(from, 1);
+    links.splice(to, 0, dragged);
+    $('marker').hidden = true;
+    save('links', links); redraw();
+  });
   function drawLinks() {
     const commit = () => { save('links', links); redraw(); };
     const boxes = links.map((link, i) => {
       const [name, url] = link;
       const box = el('div', ''), a = el('a', name);
-      a.href = url; a.onclick = () => visit(url); box.append(a); box.key = link;
+      a.href = url; a.onclick = () => visit(url); box.append(a); box.key = link; makeDraggable(box, link);
       if (!editing) return box;
       const tools = el('span', ''); tools.className = 'tools';
       tools.append(
