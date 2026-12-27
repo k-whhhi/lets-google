@@ -43,7 +43,27 @@
   nav div { position:relative; }
   nav a, #add { display:block; min-width:96px; padding:14px 16px; border-radius:16px; background:rgba(255,255,255,.18); color:#fff; text-decoration:none; }
   #add { border:1px dashed #fff; font:inherit; }
-  nav div button { position:absolute; top:-6px; right:-6px; width:22px; height:22px; padding:0; background:#1c2333; font-size:.8rem; }
+  .tools { display:flex; justify-content:center; gap:4px; margin-top:6px; }
+  .tools button { display:grid; place-items:center; width:28px; height:28px; padding:0; border-radius:50%; background:#1c2333; }
+  nav { align-items:flex-start; }
+  #edit { order:2; }
+  nav::after { content:""; flex-basis:100%; order:1; height:0; }
+  dialog { margin:auto; width:min(340px, 90vw); border:0; border-radius:16px; padding:20px; color:#1c2333; }
+  dialog::backdrop { background:rgba(0,0,0,.5); }
+  dialog input { width:100%; border:1px solid #99a; border-radius:8px; margin-top:12px; }
+  dialog input[hidden] { display:none; }
+  dialog div { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  dialog button { padding:8px 18px; }
+  @property --top { syntax:'<color>'; inherits:true; initial-value:#2f6fb5; }
+  @property --bottom { syntax:'<color>'; inherits:true; initial-value:#9fd0ef; }
+  :root { transition:--top 3s ease, --bottom 3s ease; }
+  #time span { display:inline-block; }
+  .tools { overflow:hidden; }
+  button, nav a { transition:background-color .2s, transform .2s; }
+  button:active, nav a:active { transform:scale(.94); }
+  #list:not([hidden]), dialog[open], #user:not([hidden]) { animation:drop .2s ease-out; }
+  @keyframes drop { from { opacity:0; transform:translateY(-8px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
 </style>
 </head>
 <body>
@@ -68,6 +88,11 @@
     <ul id="list" hidden></ul>
   </div>
   <nav id="links"></nav>
+  <dialog id="dlg">
+    <p id="dlgTitle"></p>
+    <input id="dlgInput">
+    <div><button type="button" id="dlgCancel">취소</button><button type="button" id="dlgOk">확인</button></div>
+  </dialog>
 
 <script>
   function tick() {
@@ -75,8 +100,17 @@
     const h = now.getHours();
     document.getElementById('date').textContent = now.toLocaleDateString('ko-KR',
       { year:'numeric', month:'long', day:'numeric', weekday:'long' });
-    document.getElementById('time').textContent =
-      String(h).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
+    const text = String(h).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
+    const time = document.getElementById('time');
+    const first = !time.children.length;
+    [...text].forEach((c, i) => {
+      let span = time.children[i];
+      if (!span) span = time.appendChild(document.createElement('span'));
+      if (span.textContent === c) return;
+      span.textContent = c;
+      if (!first && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+        span.animate([{ opacity:0, transform:'translateY(.3em)' }, { opacity:1, transform:'none' }], { duration:500, easing:'ease-out' });
+    });
     document.documentElement.dataset.sky =
       h < 5 ? 'night' : h < 8 ? 'dawn' : h < 17 ? 'day' : h < 20 ? 'evening' : 'night';
   }
@@ -143,22 +177,97 @@
     $('q').value = items[sel];
   };
 
+  // 페이지 안의 입력/확인 창 (value를 생략하면 확인 창)
+  function ask(title, value) {
+    return new Promise(done => {
+      const d = $('dlg'), input = $('dlgInput'), confirmOnly = value === undefined;
+      $('dlgTitle').textContent = title;
+      input.hidden = confirmOnly; input.value = value ?? '';
+      const close = ok => { d.close(); done(!ok ? null : confirmOnly ? true : input.value.trim()); };
+      $('dlgOk').onclick = () => close(true);
+      $('dlgCancel').onclick = () => close(false);
+      d.oncancel = e => { e.preventDefault(); close(false); };
+      input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); close(true); } };
+      d.showModal();
+      if (!confirmOnly) input.select();
+    });
+  }
+
   // 바로가기
+  let editing = false, busy = false;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ms = still ? 0 : 250;
+  const shown = n => ({ opacity:1, transform:'scale(1)', height:n.offsetHeight + 'px' });
+  const gone = n => ({ opacity:0, transform:'scale(.6)', height: n.className === 'tools' ? '0px' : n.offsetHeight + 'px' });
+  const appear = n => n.animate([gone(n), shown(n)], { duration:ms, easing:'ease-out' });
+  const vanish = n => n.animate([shown(n), gone(n)], { duration:ms, easing:'ease-in', fill:'forwards' }).finished;
+  // 다시 그릴 때 남아 있는 항목은 새 자리로 미끄러지듯 이동
+  function redraw() {
+    const old = new Map([...$('links').children].map(n => [n.key, n.getBoundingClientRect()]));
+    drawLinks();
+    [...$('links').children].forEach(n => {
+      const a = old.get(n.key);
+      if (!a) return appear(n);
+      const b = n.getBoundingClientRect();
+      n.animate([{ transform:`translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform:'none' }], { duration:ms, easing:'ease-out' });
+    });
+  }
+  const ICONS = {
+    '이름 변경': 'M4 7V5h16v2M12 5v14M9 19h6',
+    '주소 변경': 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1',
+    '삭제': 'M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13'
+  };
+  const fixUrl = u => /^https?:\/\//i.test(u) ? u : 'https://' + u;
+  function iconBtn(label, title, onclick) {
+    const b = el('button', ''); b.type = 'button';
+    b.title = title + ' ' + label; b.setAttribute('aria-label', b.title);
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="${ICONS[label]}"/></svg>`;
+    b.onclick = onclick; return b;
+  }
+  const links = load('links', [['YouTube','https://youtube.com'], ['Gmail','https://mail.google.com'], ['지도','https://maps.google.com'], ['네이버','https://naver.com']]);
   function drawLinks() {
-    const links = load('links', [['YouTube','https://youtube.com'], ['Gmail','https://mail.google.com'], ['지도','https://maps.google.com'], ['네이버','https://naver.com']]);
-    const add = el('button', '+ 추가'); add.id = 'add';
-    add.onclick = () => {
-      const name = prompt('바로가기 이름'); if (!name) return;
-      let url = (prompt('주소 (예: github.com)') || '').trim(); if (!url) return;
-      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-      save('links', [...links, [name, url]]); drawLinks();
+    const commit = () => { save('links', links); redraw(); };
+    const boxes = links.map((link, i) => {
+      const [name, url] = link;
+      const box = el('div', ''), a = el('a', name);
+      a.href = url; box.append(a); box.key = link;
+      if (!editing) return box;
+      const tools = el('span', ''); tools.className = 'tools';
+      tools.append(
+        iconBtn('이름 변경', name, async () => {
+          const v = await ask('새 이름', name);
+          if (v) { link[0] = v; commit(); }
+        }),
+        iconBtn('주소 변경', name, async () => {
+          const v = await ask('새 주소', url);
+          if (v) { link[1] = fixUrl(v); commit(); }
+        }),
+        iconBtn('삭제', name, async () => {
+          if (await ask(name + ' 바로가기를 삭제할까요?')) { await vanish(box); links.splice(i, 1); commit(); }
+        })
+      );
+      box.append(tools); return box;
+    });
+    if (editing) {
+      const add = el('button', '+ 추가'); add.id = 'add'; add.key = 'add';
+      add.onclick = async () => {
+        const name = await ask('바로가기 이름', ''); if (!name) return;
+        const url = await ask('주소 (예: github.com)', ''); if (!url) return;
+        links.push([name, fixUrl(url)]); commit();
+      };
+      boxes.push(add);
+    }
+    const edit = el('button', editing ? '완료' : '편집');
+    edit.id = 'edit'; edit.key = 'edit'; edit.className = 'small';
+    edit.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      if (editing) await Promise.all([...$('links').querySelectorAll('.tools, #add')].map(vanish));
+      editing = !editing; redraw();
+      if (editing) $('links').querySelectorAll('.tools').forEach(appear);
+      busy = false;
     };
-    $('links').replaceChildren(...links.map(([name, url], i) => {
-      const box = el('div', ''), a = el('a', name), x = el('button', '×');
-      a.href = url; x.setAttribute('aria-label', name + ' 삭제');
-      x.onclick = () => { if (confirm(name + ' 바로가기를 삭제할까요?')) { save('links', links.filter((_, j) => j !== i)); drawLinks(); } };
-      box.append(a, x); return box;
-    }), add);
+    $('links').replaceChildren(...boxes, edit);
   }
   drawLinks();
 
@@ -178,9 +287,9 @@
     }});
     google.accounts.id.renderButton($('gbtn'), { theme: 'outline', size: 'medium' });
   }
-  $('setup').onclick = () => {
-    if (location.protocol === 'file:') return alert('구글 로그인은 파일을 직접 연 상태에서는 작동하지 않아요. 웹에 올린 주소로 접속해 주세요.');
-    const id = prompt('구글 OAuth 클라이언트 ID를 붙여넣으세요', load('clientId', ''));
+  $('setup').onclick = async () => {
+    if (location.protocol === 'file:') return ask('구글 로그인은 파일을 직접 연 상태에서는 작동하지 않아요. 웹에 올린 주소로 접속해 주세요.');
+    const id = await ask('구글 OAuth 클라이언트 ID를 붙여넣으세요', load('clientId', ''));
     if (id) { save('clientId', id.trim()); location.reload(); }
   };
   $('logout').onclick = () => { window.google?.accounts.id.disableAutoSelect(); save('user', null); showUser(null); };
